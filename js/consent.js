@@ -1,267 +1,362 @@
 /*
- * Consent dialog + Google Analytics 4 for handyreparatur-kreuzberg.de
+ * Cookie consent + Google Analytics 4 for handyreparatur-kreuzberg.de
+ * (modelled on the consent dialog of akar-gmbh.de)
  *
- * - Full-screen dialog: the visitor makes a choice before using the site.
- *   "Ablehnen" and "Akzeptieren" are equally easy and equally visible (DSGVO/TDDDG:
- *   consent must be freely given; rejecting must be as easy as accepting).
- *   Both choices give full access to the site.
- * - Datenschutz and Impressum stay readable without a choice (non-blocking banner there).
- * - Nothing is requested from Google until the visitor clicks "Akzeptieren".
- * - The choice is stored in localStorage (technically necessary, § 25 Abs. 2 TDDDG).
- * - "Einstellungen" shows the categories (Notwendig always on, Statistik off by default).
- * - Footer link with [data-consent-settings] reopens the dialog.
+ * First layer: "Cookies & Datenschutz" card with "Einstellungen", "Nur notwendige",
+ *   "Alle akzeptieren". Desktop (>= 601px): centred over a dimmed overlay and the page is
+ *   set inert until a decision is made. Mobile: card at the bottom of the screen.
+ *   Datenschutz and Impressum are never blocked.
+ * Settings layer: modal <dialog> with Notwendig (always active) and Statistik (off by
+ *   default), plus "Auswahl speichern", "Nur notwendige", "Alle akzeptieren".
+ * Storage: first-party cookie hk_consent (JSON: v, analytics, ts), 365 days, SameSite=Lax.
+ *   Raising VERSION asks every visitor again.
+ * Google: gtag.js is only requested after Statistik is allowed (stricter than loading
+ *   it up front with Consent Mode). Withdrawing deletes the _ga cookies and sets
+ *   analytics_storage to denied; no reload.
+ * Reopen: any [data-cookie-settings] or [data-consent-settings] element, or
+ *   window.hkConsent.open(). window.hkConsent.pending() is true while the page is blocked.
+ * Events: dataLayer consent_granted / consent_denied, DOM event "hk:consent".
  */
 (function () {
   'use strict';
 
   var GA_ID = 'G-RJ2GCYLHHW';
-  var KEY = 'hk_consent_v1';
+  var COOKIE = 'hk_consent';
+  var VERSION = 1;
+  var MAX_AGE = 365 * 24 * 60 * 60;
 
-  function readChoice() {
-    try { return window.localStorage.getItem(KEY); } catch (e) { return null; }
+  var T = {
+    region: 'Cookie-Einwilligung',
+    title: 'Cookies &amp; Datenschutz',
+    intro: 'Wir möchten verstehen, wie unsere Website genutzt wird, um sie für Sie zu verbessern. ' +
+      'Dafür setzen wir – nur mit Ihrer Einwilligung – Cookies und ähnliche Technologien von Google ein. ' +
+      'Ihre Auswahl können Sie jederzeit über „Cookie-Einstellungen“ im Seitenfuß ändern. ' +
+      'Mehr dazu in unserer <a href="datenschutz.html">Datenschutzerklärung</a>.',
+    settings: 'Einstellungen',
+    necessaryOnly: 'Nur notwendige',
+    acceptAll: 'Alle akzeptieren',
+    eyebrow: 'Datenschutz',
+    dialogTitle: 'Cookie-Einstellungen',
+    dialogLead: 'Wählen Sie, welche Kategorien Sie zulassen möchten. Ihre Einwilligung ist freiwillig und kann ' +
+      'jederzeit mit Wirkung für die Zukunft widerrufen werden. Details in der ' +
+      '<a href="datenschutz.html">Datenschutzerklärung</a>.',
+    close: 'Schließen',
+    save: 'Auswahl speichern',
+    always: 'Immer aktiv',
+    necessary: 'Notwendig',
+    necessaryDesc: 'Speichern Ihre Cookie-Auswahl und sind für den Betrieb der Website erforderlich. ' +
+      'Sie lassen sich nicht deaktivieren.',
+    statistics: 'Statistik',
+    statisticsDesc: 'Helfen uns zu verstehen, wie Besucher die Website nutzen – etwa welche Seiten aufgerufen ' +
+      'werden (Google Analytics). Die Auswertung erfolgt pseudonymisiert.'
+  };
+
+  /* ---------- storage ---------- */
+
+  function readConsent() {
+    var m = document.cookie.match(new RegExp('(?:^|; )' + COOKIE + '=([^;]*)'));
+    if (!m) return null;
+    try {
+      var c = JSON.parse(decodeURIComponent(m[1]));
+      return c && c.v === VERSION ? c : null;
+    } catch (e) { return null; }
   }
 
-  function saveChoice(value) {
-    try { window.localStorage.setItem(KEY, value); } catch (e) { /* storage blocked: ask again next visit */ }
+  function writeConsent(analytics) {
+    var c = { v: VERSION, analytics: !!analytics, ts: new Date().toISOString() };
+    document.cookie = COOKIE + '=' + encodeURIComponent(JSON.stringify(c)) +
+      '; Max-Age=' + MAX_AGE + '; Path=/; SameSite=Lax' +
+      (location.protocol === 'https:' ? '; Secure' : '');
+    try { window.localStorage.removeItem('hk_consent_v1'); } catch (e) { /* old version key */ }
+    return c;
   }
 
+  function deleteCookies(names) {
+    var host = location.hostname;
+    var domains = ['', host, '.' + host, '.' + host.replace(/^www\./, '')];
+    document.cookie.split(';').forEach(function (part) {
+      var name = part.split('=')[0].trim();
+      var match = names.some(function (n) { return name === n || name.indexOf(n + '_') === 0; });
+      if (!match) return;
+      domains.forEach(function (d) {
+        document.cookie = name + '=; Max-Age=0; Path=/' + (d ? '; Domain=' + d : '');
+      });
+    });
+  }
+
+  /* ---------- Google Analytics ---------- */
+
+  window.dataLayer = window.dataLayer || [];
+  function gtag() { window.dataLayer.push(arguments); }
   var gaLoaded = false;
 
   function loadAnalytics() {
-    if (gaLoaded) return;
+    if (gaLoaded) {
+      gtag('consent', 'update', { analytics_storage: 'granted' });
+      return;
+    }
     gaLoaded = true;
-    window.dataLayer = window.dataLayer || [];
-    window.gtag = function () { window.dataLayer.push(arguments); };
-    window.gtag('consent', 'default', {
+    window.gtag = gtag;
+    gtag('consent', 'default', {
       analytics_storage: 'granted',
+      functionality_storage: 'granted',
+      security_storage: 'granted',
       ad_storage: 'denied',
       ad_user_data: 'denied',
-      ad_personalization: 'denied'
+      ad_personalization: 'denied',
+      personalization_storage: 'denied'
     });
-    window.gtag('js', new Date());
-    window.gtag('config', GA_ID);
-
+    gtag('js', new Date());
+    gtag('config', GA_ID);
     var s = document.createElement('script');
     s.async = true;
     s.src = 'https://www.googletagmanager.com/gtag/js?id=' + GA_ID;
     document.head.appendChild(s);
   }
 
-  // Phone and WhatsApp clicks as GA4 events (only sent once GA is loaded)
+  function stopAnalytics() {
+    if (gaLoaded) gtag('consent', 'update', { analytics_storage: 'denied' });
+    deleteCookies(['_ga', '_gid', '_gat']);
+  }
+
+  // Phone and WhatsApp clicks as GA4 events (only while Statistik is allowed)
   document.addEventListener('click', function (e) {
-    if (!gaLoaded || !e.target.closest) return;
+    var c = readConsent();
+    if (!gaLoaded || !c || !c.analytics || !e.target.closest) return;
     var a = e.target.closest('a[href]');
     if (!a) return;
     var href = a.getAttribute('href') || '';
-    if (href.indexOf('tel:') === 0) {
-      window.gtag('event', 'phone_click', { link_url: href });
-    } else if (href.indexOf('wa.me') !== -1 || href.indexOf('whatsapp') !== -1) {
-      window.gtag('event', 'whatsapp_click', { link_url: href });
-    }
+    if (href.indexOf('tel:') === 0) gtag('event', 'phone_click', { link_url: href });
+    else if (href.indexOf('wa.me') !== -1 || href.indexOf('whatsapp') !== -1) gtag('event', 'whatsapp_click', { link_url: href });
   });
 
-  function deleteGaCookies() {
-    var host = window.location.hostname;
-    var domains = ['', host, '.' + host, '.' + host.replace(/^www\./, '')];
-    document.cookie.split(';').forEach(function (c) {
-      var name = c.split('=')[0].trim();
-      if (name === '_ga' || name.indexOf('_ga_') === 0 || name === '_gid') {
-        domains.forEach(function (d) {
-          document.cookie = name + '=; Max-Age=0; path=/' + (d ? '; domain=' + d : '');
-        });
-      }
-    });
+  function apply(analytics, explicit) {
+    var c = writeConsent(analytics);
+    if (analytics) loadAnalytics(); else stopAnalytics();
+    if (explicit) {
+      window.dataLayer.push({ event: analytics ? 'consent_granted' : 'consent_denied', consent_analytics: analytics });
+      try { document.dispatchEvent(new CustomEvent('hk:consent', { detail: c })); } catch (e) { /* old browsers */ }
+    }
   }
 
-  // Legal pages must stay readable before a choice is made
-  function isLegalPage() {
-    return /(datenschutz|impressum)\.html$/.test(window.location.pathname);
-  }
+  /* ---------- UI ---------- */
 
   var CSS =
-    '#hk-consent-overlay{position:fixed;top:0;right:0;bottom:0;left:0;z-index:9999;display:flex;align-items:center;justify-content:center;' +
-    'padding:16px;background:rgba(15,23,42,.55);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}' +
-    '#hk-consent-overlay.hk-inline{top:auto;right:16px;bottom:16px;left:16px;background:none;-webkit-backdrop-filter:none;backdrop-filter:none;padding:0}' +
-    'html.hk-consent-lock,html.hk-consent-lock body{overflow:hidden !important}' +
-    '#hk-consent{width:100%;max-width:500px;max-height:calc(100vh - 32px);overflow:auto;background:#fff;color:#1f2a37;' +
-    'border-radius:16px;box-shadow:0 20px 60px rgba(0,0,0,.3);padding:28px 24px 22px;font:14px/1.5 Roboto,Arial,sans-serif;text-align:left}' +
-    '#hk-consent:focus{outline:none}' +
-    '#hk-consent .hk-icon{width:48px;height:48px;display:block;margin:0 0 14px}' +
-    '#hk-consent .hk-title{font-size:20px;font-weight:700;line-height:1.3;margin:0 0 10px;padding:0;color:#1f2a37;letter-spacing:normal}' +
-    '#hk-consent p{margin:0 0 10px !important;padding:0 !important;color:#3d4b5f !important;font-size:14px !important;' +
-    'line-height:1.55 !important;letter-spacing:normal !important;text-align:left !important}' +
-    '#hk-consent ul{margin:0 0 16px;padding:0 0 0 2px;list-style:none}' +
-    '#hk-consent li{margin:0 0 4px;padding:0 0 0 22px;position:relative;color:#3d4b5f;font-size:14px;line-height:1.5;list-style:none}' +
-    '#hk-consent li:before{content:"\\2713";position:absolute;left:0;color:#0095f7;font-weight:700}' +
-    '#hk-consent a{color:#0095f7;text-decoration:underline}' +
-    '#hk-consent .hk-btns{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px}' +
-    '#hk-consent button{flex:1 1 160px;border:2px solid #0095f7;border-radius:10px;padding:12px 14px;' +
-    'font:700 15px Roboto,Arial,sans-serif;cursor:pointer;background:#0095f7;color:#fff}' +
-    '#hk-consent button:hover{background:#0080d4;border-color:#0080d4}' +
-    '#hk-consent button:focus-visible{outline:3px solid #7cc8ff;outline-offset:2px}' +
-    '#hk-consent .hk-legal{margin:14px 0 0 !important;font-size:12px !important;color:#6b778a !important}' +
-    '#hk-consent .hk-link{flex:none;display:block;width:100%;margin:12px 0 0;padding:4px;border:0;background:none;color:#0095f7;' +
-    'font:600 14px Roboto,Arial,sans-serif;text-decoration:underline;cursor:pointer}' +
-    '#hk-consent .hk-link:hover{background:none;color:#0080d4}' +
-    '#hk-consent [hidden]{display:none !important}' +
-    '#hk-consent .hk-cat{border:1px solid #e3e8ef;border-radius:10px;padding:12px 14px;margin:0 0 10px}' +
-    '#hk-consent .hk-cat-head{display:flex;align-items:center;justify-content:space-between;gap:12px}' +
-    '#hk-consent .hk-cat-name{font-weight:700;font-size:15px;color:#1f2a37}' +
-    '#hk-consent .hk-cat p{margin:6px 0 0 !important;font-size:13px !important}' +
-    '#hk-consent .hk-always{font-size:12px;font-weight:600;color:#6b778a;white-space:nowrap}' +
-    '#hk-consent .hk-switch{position:relative;display:inline-block;width:46px;height:26px;flex:none}' +
-    '#hk-consent .hk-switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:1}' +
-    '#hk-consent .hk-slider{position:absolute;inset:0;background:#c5ccd6;border-radius:26px;transition:background .15s}' +
-    '#hk-consent .hk-slider:before{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;background:#fff;' +
-    'border-radius:50%;transition:transform .15s;box-shadow:0 1px 3px rgba(0,0,0,.25)}' +
-    '#hk-consent .hk-switch input:checked+.hk-slider{background:#0095f7}' +
-    '#hk-consent .hk-switch input:checked+.hk-slider:before{transform:translateX(20px)}' +
-    '#hk-consent .hk-switch input:focus-visible+.hk-slider{outline:3px solid #7cc8ff;outline-offset:2px}' +
-    '#hk-consent .hk-cookies{margin:8px 0 0;font-size:12px;color:#6b778a;line-height:1.5}' +
-    '#hk-consent .hk-cookies code{font-size:12px;color:#3d4b5f;background:#f2f5f8;padding:1px 4px;border-radius:4px}';
+    '.hkc,.hkc *{box-sizing:border-box}' +
+    '.hkc{font:14px/1.55 Roboto,Arial,sans-serif;color:#1f2a37;text-align:left;letter-spacing:normal}' +
+    '.hkc p{margin:0 !important;padding:0 !important;font-size:14px !important;line-height:1.55 !important;color:#3d4b5f !important;' +
+    'letter-spacing:normal !important;text-align:left !important}' +
+    '.hkc a{color:#0095f7;text-decoration:underline}' +
+    '.hkc-title{font-size:20px;font-weight:700;line-height:1.3;margin:0 0 8px;color:#1f2a37}' +
+    '.hkc-btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}' +
+    '.hkc-btn{flex:1 1 140px;min-height:46px;border-radius:999px;padding:10px 18px;border:2px solid transparent;cursor:pointer;' +
+    'font:700 13px/1.2 Roboto,Arial,sans-serif;letter-spacing:.06em;text-transform:uppercase;transition:background .15s,border-color .15s}' +
+    '.hkc-btn:focus-visible{outline:3px solid #7cc8ff;outline-offset:2px}' +
+    '.hkc-btn--accept{background:#0095f7;color:#fff;flex-basis:100%}' +
+    '.hkc-btn--accept:hover{background:#0080d4}' +
+    '.hkc-btn--dark{background:#1f2a37;color:#fff}' +
+    '.hkc-btn--dark:hover{background:#111827}' +
+    '.hkc-btn--ghost{background:#fff;color:#1f2a37;border-color:#cfe3f5}' +
+    '.hkc-btn--ghost:hover{border-color:#0095f7}' +
+    /* first layer */
+    '#hkc-overlay{position:fixed;top:0;right:0;bottom:0;left:0;z-index:9998;background:rgba(15,23,42,.55);' +
+    '-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}' +
+    '#hkc-banner{position:fixed;z-index:9999;background:#fff;border-radius:20px;box-shadow:0 20px 60px rgba(0,0,0,.3);padding:28px}' +
+    '#hkc-banner:focus{outline:none}' +
+    '@media (min-width:601px){#hkc-banner{top:50%;left:50%;transform:translate(-50%,-50%);width:min(560px,calc(100vw - 32px));' +
+    'max-height:calc(100vh - 32px);overflow:auto}}' +
+    '@media (max-width:600px){#hkc-overlay{display:none}#hkc-banner{left:12px;right:12px;bottom:12px;padding:22px 18px;' +
+    'max-height:calc(100vh - 24px);overflow:auto}.hkc-btn{flex-basis:100%}}' +
+    /* settings dialog */
+    '#hkc-dialog{border:0;padding:0;border-radius:20px;width:min(560px,calc(100vw - 24px));max-height:calc(100vh - 24px);' +
+    'box-shadow:0 20px 60px rgba(0,0,0,.3);background:#fff}' +
+    '#hkc-dialog::backdrop{background:rgba(15,23,42,.55);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}' +
+    '#hkc-dialog .hkc-inner{padding:28px;position:relative}' +
+    '.hkc-eyebrow{font-size:12px;font-weight:700;letter-spacing:.14em;text-transform:uppercase;color:#0095f7;margin:0 0 4px}' +
+    '.hkc-close{position:absolute;top:18px;right:18px;width:40px;height:40px;border-radius:50%;border:2px solid #cfe3f5;' +
+    'background:#fff;color:#1f2a37;font:400 22px/1 Arial,sans-serif;cursor:pointer;display:flex;align-items:center;justify-content:center}' +
+    '.hkc-close:hover{border-color:#0095f7}' +
+    '.hkc-close:focus-visible{outline:3px solid #7cc8ff;outline-offset:2px}' +
+    '.hkc-cats{margin-top:18px}' +
+    '.hkc-cat{background:#eef6fd;border-radius:14px;padding:14px 16px;margin:0 0 10px}' +
+    '.hkc-cat-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:6px}' +
+    '.hkc-cat-name{font-weight:700;font-size:15px;color:#1f2a37;margin:0}' +
+    '.hkc-cat p{font-size:13px !important}' +
+    '.hkc-always{font-size:11px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#6b778a}' +
+    '.hkc-switch{position:relative;display:inline-block;width:46px;height:26px;flex:none}' +
+    '.hkc-switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:1}' +
+    '.hkc-slider{position:absolute;top:0;right:0;bottom:0;left:0;background:#c5ccd6;border-radius:26px;transition:background .15s}' +
+    '.hkc-slider:before{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;background:#fff;border-radius:50%;' +
+    'transition:transform .15s;box-shadow:0 1px 3px rgba(0,0,0,.25)}' +
+    '.hkc-switch input:checked+.hkc-slider{background:#0095f7}' +
+    '.hkc-switch input:checked+.hkc-slider:before{transform:translateX(20px)}' +
+    '.hkc-switch input:focus-visible+.hkc-slider{outline:3px solid #7cc8ff;outline-offset:2px}' +
+    '@media (max-width:600px){#hkc-dialog .hkc-inner{padding:22px 18px}}' +
+    'html.hkc-lock,html.hkc-lock body{overflow:hidden !important}';
 
-  var ICON =
-    '<svg class="hk-icon" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="11" fill="#0095f7"/>' +
-    '<rect x="15" y="8" width="18" height="32" rx="4" fill="none" stroke="#fff" stroke-width="3"/>' +
-    '<line x1="21.5" y1="34.5" x2="26.5" y2="34.5" stroke="#fff" stroke-width="2.2" stroke-linecap="round"/></svg>';
+  function injectCss() {
+    if (document.getElementById('hkc-css')) return;
+    var st = document.createElement('style');
+    st.id = 'hkc-css';
+    st.textContent = CSS;
+    document.head.appendChild(st);
+  }
 
-  var lastFocus = null;
+  function isLegalPage() {
+    return /(datenschutz|impressum)\.html$/.test(location.pathname);
+  }
 
-  function trapKeys(e) {
-    var overlay = document.getElementById('hk-consent-overlay');
-    if (!overlay || overlay.classList.contains('hk-inline')) return;
-    if (e.key === 'Escape') { e.preventDefault(); return; } // a choice is required
-    if (e.key !== 'Tab') return;
-    var f = Array.prototype.filter.call(overlay.querySelectorAll('a[href], button, input'), function (el) {
-      return el.offsetParent !== null;
+  function isDesktop() {
+    return window.matchMedia ? window.matchMedia('(min-width: 601px)').matches : true;
+  }
+
+  var blocked = [];
+  var pending = false;
+
+  function blockPage(except) {
+    pending = true;
+    document.documentElement.classList.add('hkc-lock');
+    Array.prototype.forEach.call(document.body.children, function (el) {
+      if (except.indexOf(el) !== -1 || el.hasAttribute('inert') || el.tagName === 'SCRIPT') return;
+      el.setAttribute('inert', '');
+      el.setAttribute('aria-hidden', 'true');
+      blocked.push(el);
     });
-    if (!f.length) return;
-    var first = f[0], last = f[f.length - 1];
-    if (!overlay.contains(document.activeElement) || document.activeElement.id === 'hk-consent') {
-      e.preventDefault(); (e.shiftKey ? last : first).focus();
-    } else if (e.shiftKey && document.activeElement === first) {
-      e.preventDefault(); last.focus();
-    } else if (!e.shiftKey && document.activeElement === last) {
-      e.preventDefault(); first.focus();
-    }
   }
 
-  function closeDialog(overlay) {
-    overlay.parentNode.removeChild(overlay);
-    document.documentElement.classList.remove('hk-consent-lock');
-    document.removeEventListener('keydown', trapKeys, true);
-    if (lastFocus && lastFocus.focus) lastFocus.focus();
+  function unblockPage() {
+    pending = false;
+    document.documentElement.classList.remove('hkc-lock');
+    blocked.forEach(function (el) { el.removeAttribute('inert'); el.removeAttribute('aria-hidden'); });
+    blocked = [];
   }
 
-  function showDialog() {
-    if (document.getElementById('hk-consent-overlay')) return;
-    if (!document.getElementById('hk-consent-css')) {
-      var st = document.createElement('style');
-      st.id = 'hk-consent-css';
-      st.textContent = CSS;
-      document.head.appendChild(st);
-    }
-    var blocking = !isLegalPage();
-    lastFocus = document.activeElement;
+  function removeBanner() {
+    ['hkc-banner', 'hkc-overlay'].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.parentNode.removeChild(el);
+    });
+    unblockPage();
+  }
 
-    var overlay = document.createElement('div');
-    overlay.id = 'hk-consent-overlay';
-    if (!blocking) overlay.className = 'hk-inline';
-    overlay.innerHTML =
-      '<div id="hk-consent" role="dialog" tabindex="-1" aria-modal="' + blocking + '" aria-labelledby="hk-consent-title" aria-describedby="hk-consent-desc">' +
-      ICON +
-      '<div data-panel="main">' +
-      '<div class="hk-title" id="hk-consent-title">Helfen Sie uns, besser zu werden</div>' +
-      '<p id="hk-consent-desc">Wir sind eine kleine Reparaturwerkstatt. Mit Ihrer Einwilligung sehen wir in Google Analytics, ' +
-      'welche Reparaturen und Preise unsere Besucher interessieren, und können unser Angebot gezielt verbessern.</p>' +
-      '<ul>' +
-      '<li>Keine Werbe-Cookies und keine personalisierte Werbung</li>' +
-      '<li>Wir verkaufen Ihre Daten nicht</li>' +
-      '<li>Jederzeit änderbar über „Cookie-Einstellungen“ im Footer</li>' +
-      '</ul>' +
-      '<p>Dabei setzt Google Cookies und es werden Daten an Google übertragen, auch in die USA. ' +
-      'Wenn Sie ablehnen, können Sie die Website genauso uneingeschränkt nutzen.</p>' +
-      '<div class="hk-btns">' +
-      '<button type="button" data-choice="denied">Ablehnen</button>' +
-      '<button type="button" data-choice="granted">Akzeptieren</button>' +
-      '</div>' +
-      '<button type="button" class="hk-link" data-view="settings">Einstellungen</button>' +
-      '</div>' +
-      // Settings view
-      '<div data-panel="settings" hidden>' +
-      '<div class="hk-title" id="hk-consent-settings-title">Cookie-Einstellungen</div>' +
-      '<p>Wählen Sie, welche Kategorien Sie zulassen. Ihre Auswahl können Sie jederzeit über „Cookie-Einstellungen“ im Footer ändern.</p>' +
-      '<div class="hk-cat">' +
-      '<div class="hk-cat-head"><span class="hk-cat-name">Notwendig</span><span class="hk-always">Immer aktiv</span></div>' +
-      '<p>Speichert Ihre Auswahl in diesem Browser, damit wir Sie nicht bei jedem Besuch erneut fragen. Es werden keine Daten an Dritte übertragen.</p>' +
-      '<div class="hk-cookies">Lokaler Speicher: <code>hk_consent_v1</code> · bis Sie ihn löschen</div>' +
-      '</div>' +
-      '<div class="hk-cat">' +
-      '<div class="hk-cat-head"><label class="hk-cat-name" for="hk-stat">Statistik</label>' +
-      '<span class="hk-switch"><input type="checkbox" id="hk-stat" role="switch"' + (readChoice() === 'granted' ? ' checked' : '') + '><span class="hk-slider"></span></span></div>' +
-      '<p>Google Analytics 4 (Google Ireland Limited) zeigt uns, welche Seiten, Reparaturen und Preise interessieren. ' +
-      'Daten können an Google LLC in den USA übertragen werden. Keine Werbefunktionen.</p>' +
-      '<div class="hk-cookies">Cookies: <code>_ga</code>, <code>_ga_RJ2GCYLHHW</code> · Speicherdauer bis zu 2 Jahre</div>' +
-      '</div>' +
-      '<div class="hk-btns">' +
-      '<button type="button" data-choice="save">Auswahl speichern</button>' +
-      '<button type="button" data-choice="granted">Alle akzeptieren</button>' +
-      '</div>' +
-      '<button type="button" class="hk-link" data-view="main">Zurück</button>' +
-      '</div>' +
-      '<p class="hk-legal"><a href="datenschutz.html">Datenschutzerklärung</a> · <a href="impressum.html">Impressum</a></p>' +
+  function decide(analytics) {
+    apply(analytics, true);
+    removeBanner();
+    var d = document.getElementById('hkc-dialog');
+    if (d && d.open) d.close();
+  }
+
+  function showBanner() {
+    if (document.getElementById('hkc-banner')) return;
+    injectCss();
+    var block = isDesktop() && !isLegalPage();
+    var overlay = null;
+    if (block) {
+      overlay = document.createElement('div');
+      overlay.id = 'hkc-overlay';
+      document.body.appendChild(overlay);
+    }
+    var b = document.createElement('section');
+    b.id = 'hkc-banner';
+    b.className = 'hkc';
+    b.setAttribute('role', block ? 'dialog' : 'region');
+    if (block) b.setAttribute('aria-modal', 'true');
+    b.setAttribute('aria-label', T.region);
+    b.setAttribute('tabindex', '-1');
+    b.innerHTML =
+      '<div class="hkc-title">' + T.title + '</div>' +
+      '<p>' + T.intro + '</p>' +
+      '<div class="hkc-btns">' +
+      '<button type="button" class="hkc-btn hkc-btn--ghost" data-hkc="settings">' + T.settings + '</button>' +
+      '<button type="button" class="hkc-btn hkc-btn--dark" data-hkc="necessary">' + T.necessaryOnly + '</button>' +
+      '<button type="button" class="hkc-btn hkc-btn--accept" data-hkc="all">' + T.acceptAll + '</button>' +
       '</div>';
-
-    overlay.addEventListener('click', function (e) {
-      var t = e.target;
-      var view = t.getAttribute && t.getAttribute('data-view');
-      if (view) {
-        overlay.querySelector('[data-panel="main"]').hidden = view !== 'main';
-        overlay.querySelector('[data-panel="settings"]').hidden = view !== 'settings';
-        overlay.querySelector('#hk-consent').setAttribute('aria-labelledby',
-          view === 'settings' ? 'hk-consent-settings-title' : 'hk-consent-title');
-        var target = view === 'settings' ? overlay.querySelector('#hk-stat') : overlay.querySelector('[data-view="settings"]');
-        if (target) target.focus();
-        return;
-      }
-      var choice = t.getAttribute && t.getAttribute('data-choice');
-      if (!choice) return;
-      if (choice === 'save') choice = overlay.querySelector('#hk-stat').checked ? 'granted' : 'denied';
-      var previous = readChoice();
-      saveChoice(choice);
-      closeDialog(overlay);
-      if (choice === 'granted') {
-        loadAnalytics();
-      } else if (previous === 'granted' || gaLoaded) {
-        deleteGaCookies();
-        window.location.reload();
-      }
+    b.addEventListener('click', function (e) {
+      var a = e.target.getAttribute && e.target.getAttribute('data-hkc');
+      if (a === 'all') decide(true);
+      else if (a === 'necessary') decide(false);
+      else if (a === 'settings') openDialog();
     });
-
-    document.body.appendChild(overlay);
-    if (blocking) {
-      document.documentElement.classList.add('hk-consent-lock');
-      document.addEventListener('keydown', trapKeys, true);
-      document.getElementById('hk-consent').focus({ preventScroll: true });
+    document.body.appendChild(b);
+    if (block) {
+      blockPage([b, overlay]);
+      b.focus({ preventScroll: true });
     }
   }
+
+  function buildDialog() {
+    var d = document.createElement('dialog');
+    d.id = 'hkc-dialog';
+    d.className = 'hkc';
+    d.setAttribute('aria-labelledby', 'hkc-dialog-title');
+    d.innerHTML =
+      '<div class="hkc-inner">' +
+      '<button type="button" class="hkc-close" data-hkc="close" aria-label="' + T.close + '">&times;</button>' +
+      '<div class="hkc-eyebrow">' + T.eyebrow + '</div>' +
+      '<div class="hkc-title" id="hkc-dialog-title">' + T.dialogTitle + '</div>' +
+      '<p>' + T.dialogLead + '</p>' +
+      '<div class="hkc-cats">' +
+      '<div class="hkc-cat"><div class="hkc-cat-head"><span class="hkc-cat-name">' + T.necessary + '</span>' +
+      '<span class="hkc-always">' + T.always + '</span></div><p>' + T.necessaryDesc + '</p></div>' +
+      '<div class="hkc-cat"><div class="hkc-cat-head"><label class="hkc-cat-name" for="hkc-analytics">' + T.statistics + '</label>' +
+      '<span class="hkc-switch"><input type="checkbox" id="hkc-analytics" role="switch"><span class="hkc-slider"></span></span></div>' +
+      '<p>' + T.statisticsDesc + '</p></div>' +
+      '</div>' +
+      '<div class="hkc-btns">' +
+      '<button type="button" class="hkc-btn hkc-btn--ghost" data-hkc="save">' + T.save + '</button>' +
+      '<button type="button" class="hkc-btn hkc-btn--dark" data-hkc="necessary">' + T.necessaryOnly + '</button>' +
+      '<button type="button" class="hkc-btn hkc-btn--accept" data-hkc="all">' + T.acceptAll + '</button>' +
+      '</div>' +
+      '</div>';
+    d.addEventListener('click', function (e) {
+      if (e.target === d) { d.close(); return; } // click on the backdrop
+      var a = e.target.getAttribute && e.target.getAttribute('data-hkc');
+      if (a === 'close') d.close();
+      else if (a === 'all') decide(true);
+      else if (a === 'necessary') decide(false);
+      else if (a === 'save') decide(d.querySelector('#hkc-analytics').checked);
+    });
+    d.addEventListener('close', function () {
+      var banner = document.getElementById('hkc-banner');
+      if (banner) banner.focus({ preventScroll: true });
+    });
+    document.body.appendChild(d);
+    return d;
+  }
+
+  function openDialog() {
+    injectCss();
+    var d = document.getElementById('hkc-dialog') || buildDialog();
+    var c = readConsent();
+    d.querySelector('#hkc-analytics').checked = !!(c && c.analytics);
+    if (typeof d.showModal === 'function') {
+      if (!d.open) d.showModal();
+    } else {
+      d.setAttribute('open', '');
+    }
+  }
+
+  /* ---------- start ---------- */
+
+  window.hkConsent = {
+    open: function () { openDialog(); },
+    pending: function () { return pending; },
+    get: function () { return readConsent(); }
+  };
 
   function init() {
-    var choice = readChoice();
-    if (choice === 'granted') {
-      loadAnalytics();
-    } else if (choice !== 'denied') {
-      showDialog();
+    var c = readConsent();
+    if (c) {
+      if (c.analytics) loadAnalytics();
+    } else {
+      showBanner();
     }
-    var links = document.querySelectorAll('[data-consent-settings]');
+    var links = document.querySelectorAll('[data-cookie-settings], [data-consent-settings]');
     for (var i = 0; i < links.length; i++) {
-      links[i].addEventListener('click', function (e) { e.preventDefault(); showDialog(); });
+      links[i].addEventListener('click', function (e) { e.preventDefault(); openDialog(); });
     }
   }
 
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', init);
-  } else {
-    init();
-  }
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+  else init();
 })();
