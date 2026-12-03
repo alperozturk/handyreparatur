@@ -8,6 +8,7 @@
  * - Datenschutz and Impressum stay readable without a choice (non-blocking banner there).
  * - Nothing is requested from Google until the visitor clicks "Akzeptieren".
  * - The choice is stored in localStorage (technically necessary, § 25 Abs. 2 TDDDG).
+ * - "Einstellungen" shows the categories (Notwendig always on, Statistik off by default).
  * - Footer link with [data-consent-settings] reopens the dialog.
  */
 (function () {
@@ -98,7 +99,26 @@
     'font:700 15px Roboto,Arial,sans-serif;cursor:pointer;background:#0095f7;color:#fff}' +
     '#hk-consent button:hover{background:#0080d4;border-color:#0080d4}' +
     '#hk-consent button:focus-visible{outline:3px solid #7cc8ff;outline-offset:2px}' +
-    '#hk-consent .hk-legal{margin:14px 0 0 !important;font-size:12px !important;color:#6b778a !important}';
+    '#hk-consent .hk-legal{margin:14px 0 0 !important;font-size:12px !important;color:#6b778a !important}' +
+    '#hk-consent .hk-link{flex:none;display:block;width:100%;margin:12px 0 0;padding:4px;border:0;background:none;color:#0095f7;' +
+    'font:600 14px Roboto,Arial,sans-serif;text-decoration:underline;cursor:pointer}' +
+    '#hk-consent .hk-link:hover{background:none;color:#0080d4}' +
+    '#hk-consent [hidden]{display:none !important}' +
+    '#hk-consent .hk-cat{border:1px solid #e3e8ef;border-radius:10px;padding:12px 14px;margin:0 0 10px}' +
+    '#hk-consent .hk-cat-head{display:flex;align-items:center;justify-content:space-between;gap:12px}' +
+    '#hk-consent .hk-cat-name{font-weight:700;font-size:15px;color:#1f2a37}' +
+    '#hk-consent .hk-cat p{margin:6px 0 0 !important;font-size:13px !important}' +
+    '#hk-consent .hk-always{font-size:12px;font-weight:600;color:#6b778a;white-space:nowrap}' +
+    '#hk-consent .hk-switch{position:relative;display:inline-block;width:46px;height:26px;flex:none}' +
+    '#hk-consent .hk-switch input{position:absolute;opacity:0;width:100%;height:100%;margin:0;cursor:pointer;z-index:1}' +
+    '#hk-consent .hk-slider{position:absolute;inset:0;background:#c5ccd6;border-radius:26px;transition:background .15s}' +
+    '#hk-consent .hk-slider:before{content:"";position:absolute;left:3px;top:3px;width:20px;height:20px;background:#fff;' +
+    'border-radius:50%;transition:transform .15s;box-shadow:0 1px 3px rgba(0,0,0,.25)}' +
+    '#hk-consent .hk-switch input:checked+.hk-slider{background:#0095f7}' +
+    '#hk-consent .hk-switch input:checked+.hk-slider:before{transform:translateX(20px)}' +
+    '#hk-consent .hk-switch input:focus-visible+.hk-slider{outline:3px solid #7cc8ff;outline-offset:2px}' +
+    '#hk-consent .hk-cookies{margin:8px 0 0;font-size:12px;color:#6b778a;line-height:1.5}' +
+    '#hk-consent .hk-cookies code{font-size:12px;color:#3d4b5f;background:#f2f5f8;padding:1px 4px;border-radius:4px}';
 
   var ICON =
     '<svg class="hk-icon" viewBox="0 0 48 48" aria-hidden="true"><rect width="48" height="48" rx="11" fill="#0095f7"/>' +
@@ -112,7 +132,9 @@
     if (!overlay || overlay.classList.contains('hk-inline')) return;
     if (e.key === 'Escape') { e.preventDefault(); return; } // a choice is required
     if (e.key !== 'Tab') return;
-    var f = overlay.querySelectorAll('a[href], button');
+    var f = Array.prototype.filter.call(overlay.querySelectorAll('a[href], button, input'), function (el) {
+      return el.offsetParent !== null;
+    });
     if (!f.length) return;
     var first = f[0], last = f[f.length - 1];
     if (!overlay.contains(document.activeElement) || document.activeElement.id === 'hk-consent') {
@@ -148,6 +170,7 @@
     overlay.innerHTML =
       '<div id="hk-consent" role="dialog" tabindex="-1" aria-modal="' + blocking + '" aria-labelledby="hk-consent-title" aria-describedby="hk-consent-desc">' +
       ICON +
+      '<div data-panel="main">' +
       '<div class="hk-title" id="hk-consent-title">Helfen Sie uns, besser zu werden</div>' +
       '<p id="hk-consent-desc">Wir sind eine kleine Reparaturwerkstatt. Mit Ihrer Einwilligung sehen wir in Google Analytics, ' +
       'welche Reparaturen und Preise unsere Besucher interessieren, und können unser Angebot gezielt verbessern.</p>' +
@@ -162,12 +185,48 @@
       '<button type="button" data-choice="denied">Ablehnen</button>' +
       '<button type="button" data-choice="granted">Akzeptieren</button>' +
       '</div>' +
+      '<button type="button" class="hk-link" data-view="settings">Einstellungen</button>' +
+      '</div>' +
+      // Settings view
+      '<div data-panel="settings" hidden>' +
+      '<div class="hk-title" id="hk-consent-settings-title">Cookie-Einstellungen</div>' +
+      '<p>Wählen Sie, welche Kategorien Sie zulassen. Ihre Auswahl können Sie jederzeit über „Cookie-Einstellungen“ im Footer ändern.</p>' +
+      '<div class="hk-cat">' +
+      '<div class="hk-cat-head"><span class="hk-cat-name">Notwendig</span><span class="hk-always">Immer aktiv</span></div>' +
+      '<p>Speichert Ihre Auswahl in diesem Browser, damit wir Sie nicht bei jedem Besuch erneut fragen. Es werden keine Daten an Dritte übertragen.</p>' +
+      '<div class="hk-cookies">Lokaler Speicher: <code>hk_consent_v1</code> · bis Sie ihn löschen</div>' +
+      '</div>' +
+      '<div class="hk-cat">' +
+      '<div class="hk-cat-head"><label class="hk-cat-name" for="hk-stat">Statistik</label>' +
+      '<span class="hk-switch"><input type="checkbox" id="hk-stat" role="switch"' + (readChoice() === 'granted' ? ' checked' : '') + '><span class="hk-slider"></span></span></div>' +
+      '<p>Google Analytics 4 (Google Ireland Limited) zeigt uns, welche Seiten, Reparaturen und Preise interessieren. ' +
+      'Daten können an Google LLC in den USA übertragen werden. Keine Werbefunktionen.</p>' +
+      '<div class="hk-cookies">Cookies: <code>_ga</code>, <code>_ga_RJ2GCYLHHW</code> · Speicherdauer bis zu 2 Jahre</div>' +
+      '</div>' +
+      '<div class="hk-btns">' +
+      '<button type="button" data-choice="save">Auswahl speichern</button>' +
+      '<button type="button" data-choice="granted">Alle akzeptieren</button>' +
+      '</div>' +
+      '<button type="button" class="hk-link" data-view="main">Zurück</button>' +
+      '</div>' +
       '<p class="hk-legal"><a href="datenschutz.html">Datenschutzerklärung</a> · <a href="impressum.html">Impressum</a></p>' +
       '</div>';
 
     overlay.addEventListener('click', function (e) {
-      var choice = e.target.getAttribute && e.target.getAttribute('data-choice');
+      var t = e.target;
+      var view = t.getAttribute && t.getAttribute('data-view');
+      if (view) {
+        overlay.querySelector('[data-panel="main"]').hidden = view !== 'main';
+        overlay.querySelector('[data-panel="settings"]').hidden = view !== 'settings';
+        overlay.querySelector('#hk-consent').setAttribute('aria-labelledby',
+          view === 'settings' ? 'hk-consent-settings-title' : 'hk-consent-title');
+        var target = view === 'settings' ? overlay.querySelector('#hk-stat') : overlay.querySelector('[data-view="settings"]');
+        if (target) target.focus();
+        return;
+      }
+      var choice = t.getAttribute && t.getAttribute('data-choice');
       if (!choice) return;
+      if (choice === 'save') choice = overlay.querySelector('#hk-stat').checked ? 'granted' : 'denied';
       var previous = readChoice();
       saveChoice(choice);
       closeDialog(overlay);
